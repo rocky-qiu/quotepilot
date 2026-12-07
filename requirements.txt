@@ -1,0 +1,8 @@
+# Optional: production-shaped API layer. Core/ and scripts/ need NO dependencies.
+fastapi>=0.110
+uvicorn>=0.27
+pydantic>=2.6
+
+# Optional: PDF support (generate + parse sample PDFs). Zero-dep .md samples still work without these.
+# pymupdf>=1.24      # parsing.py: text extraction from PDF input
+# reportlab>=4.0     # scripts/make_samples.py: regenerates sample PDFs from the .md masters

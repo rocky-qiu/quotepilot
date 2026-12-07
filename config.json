@@ -1,0 +1,7 @@
+{
+  "default_lang": "zh",
+  "fallback_lang": "en",
+  "available_langs": ["zh", "en"],
+  "lang_source": "web/i18n.json",
+  "_note": "Override order (high -> low): URL ?lang=xx > localStorage (UI switch) > env QUOTEPILOT_LANG > default_lang. Add a language by cloning a block in web/i18n.json and listing it in available_langs."
+}

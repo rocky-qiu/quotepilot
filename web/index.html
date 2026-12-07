@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>QuotePilot · AI RFQ-to-Quote Pipeline</title>
+<style>
+:root{--ink:#16202e;--sub:#64748b;--line:#dde5ee;--bg:#f5f8fb;--ok:#0b6e4f;--blue:#1a5276;--warn:#a3620a;--card:#fff;}
+*{box-sizing:border-box}body{margin:0;font:14px/1.6 -apple-system,"Segoe UI",Roboto,"PingFang SC",sans-serif;color:var(--ink);background:var(--bg)}
+.wrap{max-width:1080px;margin:0 auto;padding:22px 20px 60px}
+header{display:flex;align-items:center;justify-content:space-between;border-bottom:3px solid var(--blue);padding-bottom:12px;margin-bottom:18px;gap:14px}
+h1{font-size:21px;margin:0}h1 small{color:var(--sub);font-weight:400;font-size:13px;margin-left:8px}
+.hdr-right{display:flex;align-items:center;gap:10px;flex-shrink:0}
+.badge{background:#e8f1f8;color:var(--blue);border:1px solid #c7dbe9;border-radius:20px;padding:3px 12px;font-size:12px;font-weight:700;white-space:nowrap}
+.langsw{display:inline-flex;border:1px solid #b9cfe0;border-radius:6px;overflow:hidden;background:#fff}
+.langsw button{background:#fff;color:var(--blue);border:0;border-right:1px solid #dce7f0;border-radius:0;padding:5px 11px;font-size:12px;font-weight:600;cursor:pointer}
+.langsw button:last-child{border-right:0}.langsw button.active{background:var(--blue);color:#fff}
+button{background:var(--blue);color:#fff;border:0;border-radius:6px;padding:9px 18px;font-size:14px;font-weight:600;cursor:pointer}button:disabled{opacity:.5;cursor:default}
+button.ghost{background:#fff;color:var(--blue);border:1px solid #b9cfe0}
+.grid{display:grid;grid-template-columns:1fr 300px;gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:9px;padding:14px 18px;margin-bottom:14px}
+.card h2{font-size:15px;margin:0 0 10px;color:var(--blue);border-left:4px solid var(--blue);padding-left:9px}
+.timeline{list-style:none;margin:0;padding:0;font-family:Consolas,"Courier New",monospace;font-size:12.5px}
+.timeline li{padding:5px 0;border-bottom:1px dashed #eef2f6;display:flex;gap:10px}
+.timeline .st{width:130px;color:var(--blue);flex-shrink:0}.timeline .msg{color:var(--sub)}
+.timeline .st.warning{color:#b26a00;font-weight:700}
+.timeline .done{color:var(--ok)}.timeline .warn{color:var(--warn)}
+table{width:100%;border-collapse:collapse;font-size:13px}th{background:#eef3f8;text-align:left;padding:6px 8px;border:1px solid var(--line);white-space:nowrap}td{padding:6px 8px;border:1px solid var(--line)}
+.num{text-align:right;font-variant-numeric:tabular-nums}.big{font-size:26px;font-weight:700;color:var(--ok)}
+.warnbox{background:#fff8ec;border:1px solid #f0d9ad;border-radius:6px;padding:8px 12px;font-size:13px;color:#8a5a10;margin-top:8px}
+.formula{color:var(--sub);font-family:Consolas,"Courier New",monospace;font-size:12px}
+.hitl input,.hitl textarea{width:100%;border:1px solid var(--line);border-radius:5px;padding:7px 9px;font:inherit;margin-bottom:8px}
+.hitl label{font-size:12px;color:var(--sub);display:block;margin-bottom:3px}
+.okbox{background:#eaf6ef;border:1px solid #b8ddc8;border-radius:6px;padding:10px 12px;margin-top:10px;color:var(--ok);font-weight:600}
+.hidden{display:none}.foot{font-size:12px;color:var(--sub);margin-top:16px}
+.kv{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}.kv span{background:#eef3f8;border:1px solid var(--line);border-radius:4px;padding:2px 9px;font-size:12.5px}
+</style>
+</head>
+<body><div class="wrap">
+<header>
+  <h1>QuotePilot <small data-i18n="app.subtitle">AI RFQ-to-Quote Pipeline · PrecisionMotion GmbH</small></h1>
+  <div class="hdr-right">
+    <div class="langsw" id="langsw" data-i18n-title="lang.tip" title="Switch display language"></div>
+    <select id="modeSel" data-i18n-title="mode.tip" title="LLM mode"
+            style="border:1px solid #b9cfe0;border-radius:6px;padding:5px 8px;font-size:12px;background:#fff;color:var(--blue);font-weight:600">
+      <option value="auto" data-i18n="mode.auto">auto (.env)</option>
+      <option value="mock" data-i18n="mode.mockOpt">offline mock</option>
+      <option value="live" data-i18n="mode.liveOpt">live model</option>
+    </select>
+    <span class="badge" id="mode">mode: —</span>
+  </div>
+</header>
+
+<div class="grid">
+<div>
+  <div class="card">
+    <h2 data-i18n="pipeline.title">Pipeline</h2>
+    <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+      <button id="run" data-i18n="btn.run">Run pipeline</button>
+      <span id="hint" style="font-size:12.5px;color:var(--sub)" data-i18n="pipeline.hint">Sample: GB-2200 gearbox output shaft · 120 pcs</span>
+    </div>
+    <div style="display:flex;gap:14px;align-items:center;margin-bottom:12px;flex-wrap:wrap;font-size:12.5px;color:var(--sub)">
+      <span><span data-i18n="upload.drawing">Drawing (PDF/MD)</span>: <input type="file" id="fileDrawing" accept=".pdf,.md,.txt" style="font-size:12px;max-width:220px"></span>
+      <span><span data-i18n="upload.rfq">RFQ (PDF/MD)</span>: <input type="file" id="fileRfq" accept=".pdf,.md,.txt" style="font-size:12px;max-width:220px"></span>
+      <button type="button" class="ghost" id="clearFiles" style="padding:4px 10px;font-size:12px" data-i18n="upload.clear">use built-in sample</button>
+    </div>
+    <ul class="timeline" id="timeline"></ul>
+  </div>
+
+  <div class="card hidden" id="reviewCard">
+    <h2 data-i18n="card.review">1 · Drawing Review Agent</h2>
+    <div class="kv" id="reviewKV"></div>
+    <div id="warnings"></div>
+  </div>
+
+  <div class="card hidden" id="bomCard">
+    <h2 data-i18n="card.bom">2 · BOM Agent</h2>
+    <table id="bomTable"></table>
+  </div>
+
+  <div class="card hidden" id="benchCard">
+    <h2 data-i18n="card.bench">3 · Engineering Knowledge Search (RAG)</h2>
+    <table id="benchTable"></table>
+  </div>
+
+  <div class="card hidden" id="costCard">
+    <h2 data-i18n="card.cost">4 · Cost breakdown · rule engine (auditable)</h2>
+    <table id="costTable"></table>
+  </div>
+</div>
+
+<div>
+  <div class="card hidden" id="quoteCard">
+    <h2 data-i18n="card.quote">5 · Quotation draft</h2>
+    <div style="font-size:12.5px;color:var(--sub)" id="quoteId"></div>
+    <div class="big" id="unitPrice"></div>
+    <div style="font-size:12.5px;color:var(--sub)" data-i18n="quote.unit">EUR / pc · AI DRAFT</div>
+    <div style="margin-top:10px" id="quoteMeta"></div>
+    <div class="warnbox" data-i18n="quote.warn">Target price 68.00 EUR/pc · AI output requires engineer approval.</div>
+  </div>
+
+  <div class="card hitl hidden" id="hitlCard">
+    <h2 data-i18n="card.hitl">HITL · Engineer review</h2>
+    <label data-i18n="hitl.price">Adjusted unit price (EUR)</label>
+    <input id="adjPrice" type="number" step="0.01" placeholder="63.50">
+    <label data-i18n="hitl.comment">Comment / decision rationale</label>
+    <textarea id="comment" rows="3">Aligned with historical benchmark H-2026-0022.</textarea>
+    <button id="approve" data-i18n="btn.approve">Approve & release</button>
+    <div class="okbox hidden" id="okbox"></div>
+    <div style="font-size:12px;color:var(--sub);margin-top:10px" data-i18n="hitl.note">Approval writes the corrected price back into the knowledge base → future quotes learn from this decision.</div>
+  </div>
+</div>
+</div>
+
+<div class="foot" data-i18n="foot">Architecture: LLM understands &amp; explains · rule engine computes money · HITL gates every output · corrections feed the knowledge base. See README.md.</div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const EMPTY = {langs:{}, ui:{}, stages:{}, events:{}, tables:{}, terms:{}};
+let CFG = {default_lang:'en', fallback_lang:'en', available_langs:['en']};
+let I18N = EMPTY, LANG = 'en';
+let lastResult = null, commentDirty = false, priceDirty = false;
+
+/* ---------- i18n helpers ---------- */
+function pick(section, key, fb){
+  const cur = (I18N[section]||{})[LANG] || {};
+  const bak = (I18N[section]||{})[CFG.fallback_lang] || {};
+  const v = cur[key] ?? bak[key];
+  return v === undefined ? (fb === undefined ? key : fb) : v;
+}
+function t(key, fb){ return pick('ui', key, fb); }
+function fmt(s, vars){
+  return String(s).replace(/\{(\w+)\}/g, (m,k) => (vars && vars[k] !== undefined) ? vars[k] : m);
+}
+function tf(key, vars, fb){ return fmt(t(key, fb), vars); }
+function tr(s){
+  if (LANG === 'en' || !I18N.terms) return s;
+  return ((I18N.terms||{})[LANG]||{})[s] || s;   // unknown engineering phrases stay verbatim
+}
+function stageName(s){ return pick('stages', s, s); }
+function statusName(s){ return t('status.'+s, s); }
+function modeName(m){ return t('mode.'+m, m); }
+function heads(name){ return ((I18N.tables||{})[LANG]||{})[name] || ((I18N.tables||{})[CFG.fallback_lang]||{})[name] || []; }
+
+function eventVars(ev){
+  const p = ev.payload || {}, lines = p.lines || [];
+  return {
+    mode: p.llm_mode || '',
+    part: p.part_number || '',
+    features: (p.features||[]).length,
+    warnings: (p.warnings||[]).length,
+    n: (p.items||[]).length,
+    total: lines.reduce((a,c)=>a+(c.amount_eur||0),0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}),
+    id: p.quote_id || ''
+  };
+}
+function eventMsg(ev){
+  const key = ev.stage + '.' + ev.status;
+  const cur = (I18N.events||{})[LANG] || {}, bak = (I18N.events||{})[CFG.fallback_lang] || {};
+  const tpl = cur[key] ?? bak[key];
+  return tpl ? fmt(tpl, eventVars(ev)) : ev.message;   // graceful fallback to server text
+}
+
+/* ---------- static text + language switch ---------- */
+function applyStatic(){
+  document.documentElement.lang = (LANG === 'zh') ? 'zh-CN' : 'en';
+  document.querySelectorAll('[data-i18n]').forEach(el=>{
+    const k = el.dataset.i18n;
+    if (el.dataset.i18nFb === undefined) el.dataset.i18nFb = el.textContent;
+    el.textContent = t(k, el.dataset.i18nFb);
+  });
+  document.querySelectorAll('[data-i18n-title]').forEach(el=>{
+    const k = el.dataset.i18nTitle;
+    if (el.dataset.i18nTitleFb === undefined) el.dataset.i18nTitleFb = el.getAttribute('title') || '';
+    el.setAttribute('title', t(k, el.dataset.i18nTitleFb));
+  });
+  $('langsw').setAttribute('title', t('lang.tip', $('langsw').dataset.i18nTitleFb));
+  if (!commentDirty) $('comment').value = t('hitl.commentDefault', $('comment').value);
+  renderLangSwitch();
+}
+function renderLangSwitch(){
+  const langs = CFG.available_langs || ['en'];
+  $('langsw').innerHTML = langs.map(l=>{
+    const meta = (I18N.langs||{})[l] || {label:l};
+    return '<button type="button" class="'+(l===LANG?'active':'')+'" data-lang="'+esc(l)+'" title="'+esc(meta.name||l)+'">'+esc(meta.label||l)+'</button>';
+  }).join('');
+  $('langsw').querySelectorAll('button').forEach(b => b.onclick = () => setLang(b.dataset.lang));
+}
+function setLang(l){
+  if (!l || !(CFG.available_langs||[]).includes(l)) return;
+  LANG = l;
+  try { localStorage.setItem('quotepilot.lang', l); } catch(e) {}
+  try { const u = new URL(location.href); u.searchParams.set('lang', l); history.replaceState(null,'',u); } catch(e) {}
+  applyStatic();
+  if (lastResult){
+    render(lastResult);
+    replayTimeline(lastResult.events, true);
+  }
+}
+function initLang(cfg){
+  CFG = cfg; I18N = cfg;
+  const langs = CFG.available_langs || ['en'];
+  const url = new URLSearchParams(location.search).get('lang');
+  let saved = null; try { saved = localStorage.getItem('quotepilot.lang'); } catch(e) {}
+  LANG = (url && langs.includes(url)) ? url
+       : (saved && langs.includes(saved)) ? saved
+       : (langs.includes(CFG.default_lang) ? CFG.default_lang : (CFG.fallback_lang || langs[0]));
+  applyStatic();
+}
+
+/* ---------- rendering ---------- */
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function table(el, head, rows){
+  el.innerHTML = '<tr>'+head.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr>'+rows.map(r=>'<tr>'+r.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('');
+}
+function setMode(mode, server){
+  const label = t('badge.mode','mode');
+  $('mode').textContent = label + ': ' + modeName(mode) + (server ? ' / ' + server : '');
+}
+async function health(){
+  try{
+    const r = await fetch('/api/health'); const j = await r.json();
+    setMode(j.llm_mode, j.server);
+  }catch(e){ $('mode').textContent = t('offline','offline'); }
+}
+async function replayTimeline(events, instant){
+  $('timeline').innerHTML = '';
+  for (const ev of events){
+    const li = document.createElement('li');
+    li.innerHTML = '<span class="st '+esc(ev.status)+'">'+esc(stageName(ev.stage))+'</span><span class="msg">'+esc(eventMsg(ev))+'</span>';
+    $('timeline').appendChild(li);
+    if (!instant) await new Promise(r=>setTimeout(r,180));
+  }
+}
+
+$('clearFiles').onclick = () => { $('fileDrawing').value=''; $('fileRfq').value=''; applyStatic(); };
+
+async function uploadIfAny(input, kind){
+  const f = input.files && input.files[0];
+  if (!f) return null;
+  const r = await fetch('/api/upload?kind='+kind+'&name='+encodeURIComponent(f.name),
+                        {method:'POST', body:f});
+  const j = await r.json();
+  if (j.error) throw new Error(j.error);
+  return j.path;
+}
+
+$('run').onclick = async () => {
+  $('run').disabled = true; $('timeline').innerHTML=''; $('okbox').classList.add('hidden');
+  ['reviewCard','bomCard','benchCard','costCard','quoteCard','hitlCard'].forEach(x=>$(x).classList.add('hidden'));
+  commentDirty = false; priceDirty = false;
+  try{
+    const body = {mode: $('modeSel').value};
+    try { localStorage.setItem('quotepilot.mode', body.mode); } catch(e) {}
+    const dp = await uploadIfAny($('fileDrawing'), 'drawing');
+    const rp = await uploadIfAny($('fileRfq'), 'rfq');
+    if (dp) body.drawing = dp;
+    if (rp) body.rfq = rp;
+    const r = await fetch('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const j = await r.json(); lastResult = j;
+    setMode(j.llm_mode, null);
+    await replayTimeline(j.events, false);
+    render(j);
+  }catch(e){
+    $('timeline').innerHTML = '<li><span class="st warn">error</span><span class="msg">'+esc(e.message||e)+'</span></li>';
+  }
+  $('run').disabled=false;
+};
+
+function render(j){
+  const d=j.draft, rv=d.review;
+  const sp = (LANG === 'zh') ? '' : ' ';   // CJK needs no space after a colon/label
+  $('reviewKV').innerHTML = [
+    t('kv.part')+': '+esc(rv.part_number),
+    t('kv.material')+': '+esc(tr(rv.material)),
+    t('kv.qty')+': '+rv.quantity,
+    t('kv.features')+': '+rv.features.length,
+    t('kv.tolerances')+': '+rv.tolerances.length,
+    t('kv.heat')+': '+esc(rv.heat_treatment||t('kv.na'))
+  ].map(x=>'<span>'+x+'</span>').join('');
+  $('warnings').innerHTML = rv.warnings.length
+    ? '<div class="warnbox">'+esc(t('dfm.warnings'))+sp+rv.warnings.map(w=>esc(tr(w))).join(' · ')+'</div>' : '';
+  table($('bomTable'), heads('bom'), d.bom.items.map(i=>[
+    i.item_no, esc(tr(i.part_number))+' '+esc(tr(i.description)), esc(tr(i.material)), i.quantity, i.unit_weight_kg]));
+  table($('benchTable'), heads('bench'), d.benchmarks.map(b=>[
+    esc(b.quote_id), esc(b.part_number), b.unit_price_eur.toFixed(2), b.similarity]));
+  table($('costTable'), heads('cost'), d.cost_lines.map(c=>[
+    esc(tr(c.name)), '<span class="num">'+c.amount_eur.toFixed(2)+'</span>',
+    '<span class="formula">'+esc(tr(c.formula))+'</span>']));
+  $('quoteId').textContent = tf('quote.id', {id:d.quote_id, status:statusName(d.status)});
+  $('unitPrice').textContent = d.unit_price_eur.toFixed(2);
+  $('quoteMeta').innerHTML = '<b>'+esc(t('quote.total'))+'</b>'+sp+d.total_eur.toLocaleString('en-US',{minimumFractionDigits:2})+' EUR<br><b>'+esc(t('quote.assumptions'))+'</b><br>'+d.assumptions.map(a=>'· '+esc(tr(a))).join('<br>');
+  if (!priceDirty) $('adjPrice').value = d.unit_price_eur.toFixed(2);
+  ['reviewCard','bomCard','benchCard','costCard','quoteCard','hitlCard'].forEach(x=>$(x).classList.remove('hidden'));
+}
+
+$('adjPrice').addEventListener('input', ()=>priceDirty=true);
+$('comment').addEventListener('input', ()=>commentDirty=true);
+$('approve').onclick = async () => {
+  const body={quote_id:lastResult.draft.quote_id, unit_price:parseFloat($('adjPrice').value),
+    comment:$('comment').value, part_number:lastResult.draft.part_number, description:lastResult.draft.part_name};
+  const r=await fetch('/api/approve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const j=await r.json();
+  $('okbox').textContent = tf('ok.approved', {p:j.unit_price_eur.toFixed(2)});
+  $('okbox').classList.remove('hidden');
+};
+
+/* ---------- boot ---------- */
+function initMode(){
+  try {
+    const saved = localStorage.getItem('quotepilot.mode');
+    if (saved && ['auto','mock','live'].includes(saved)) $('modeSel').value = saved;
+  } catch(e) {}
+  $('modeSel').onchange = () => {
+    try { localStorage.setItem('quotepilot.mode', $('modeSel').value); } catch(e) {}
+  };
+}
+(async () => {
+  try {
+    const r = await fetch('/api/config');
+    if (!r.ok) throw new Error('config '+r.status);
+    initLang(await r.json());
+  } catch(e) {
+    // No server (e.g. opened as a local file): keep the built-in English HTML.
+    initLang({default_lang:'en', fallback_lang:'en', available_langs:['en'], ...EMPTY});
+  }
+  initMode();
+  health();
+})();
+</script>
+</body></html>

@@ -1,0 +1,21 @@
+.env
+__pycache__/
+*.py[cod]
+out/
+.venv/
+.pytest_cache/
+.DS_Store
+
+# Local-only AI artifacts - never commit (project convention)
+.workbuddy/
+.cw_skill/
+.vscode/
+
+# Third-party PDFs downloaded from the web (reference only, not runtime data)
+data/samples/web_reference/
+
+# Defense in depth: credential files must never enter git history
+*.env
+*.key
+*.pem
+*credentials*

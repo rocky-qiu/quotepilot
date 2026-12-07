@@ -1,0 +1,4 @@
+# Binary assets: prevent text diff drivers (astextplain) from choking on PDFs
+*.pdf binary
+*.png binary
+*.jpg binary
