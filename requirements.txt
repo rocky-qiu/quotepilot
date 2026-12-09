@@ -1,8 +1,19 @@
-# Optional: production-shaped API layer. Core/ and scripts/ need NO dependencies.
-fastapi>=0.110
-uvicorn>=0.27
+# QuotePilot v2 - real dependencies (SPEC v2 / D1). Python >= 3.10 required.
+# Install:  python -m pip install -r requirements.txt
+# Slow PyPI in CN:  add  -i https://mirrors.aliyun.com/pypi/simple/
+
+# Orchestration (LangGraph explicit state machine + SQLite checkpoint)
+langgraph>=1.2
+langgraph-checkpoint-sqlite>=3.1
+
+# Domain models
 pydantic>=2.6
 
-# Optional: PDF support (generate + parse sample PDFs). Zero-dep .md samples still work without these.
-# pymupdf>=1.24      # parsing.py: text extraction from PDF input
-# reportlab>=4.0     # scripts/make_samples.py: regenerates sample PDFs from the .md masters
+# PDF support (parse sample PDFs / regenerate them)
+pymupdf>=1.24
+reportlab>=4.0
+
+# Optional: production-shaped API layer (scripts/serve.py is the zero-extra-dep demo server)
+fastapi>=0.110
+uvicorn>=0.27
+httpx2>=0.1   # TestClient transport for app/main.py smoke tests

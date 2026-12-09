@@ -1,7 +1,12 @@
-"""One-command end-to-end demo. Zero dependencies required.
+"""One-command end-to-end demo (LangGraph orchestration, SPEC v2).
 
     python scripts/demo_cli.py
-    python scripts/demo_cli.py --approve 63.50 "Adjusted after benchmark review"
+    python scripts/demo_cli.py --approve 63.50 --comment "Adjusted after benchmark review"
+    python scripts/demo_cli.py --mode live
+
+The facade auto-resolves extraction conflicts (path-A suggestion) and policy
+questions (confirm), then STOPS at engineer approval - the same run can be
+approved interactively in the web UI via thread_id instead.
 
 Outputs: out/<quote_id>.json and out/<quote_id>.md (customer-facing draft).
 """
@@ -12,48 +17,16 @@ import json
 import sys
 from pathlib import Path
 
+if sys.version_info < (3, 10):
+    sys.exit("QuotePilot v2 requires Python >= 3.10 (LangGraph). "
+             "Use start.bat - it picks a suitable interpreter automatically.")
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core import pipeline, store  # noqa: E402
+from core.report import render_md  # noqa: E402
 from core.schemas import to_dict  # noqa: E402
-
-
-def render_md(d: dict) -> str:
-    lines = [
-        f"# Quotation Draft {d['quote_id']}",
-        "",
-        f"- Customer: {d['customer']}",
-        f"- Part: {d['part_number']} / {d['part_name']}",
-        f"- Quantity: {d['quantity']} pcs",
-        f"- Status: **{d['status']}** (AI draft - engineer approval required)",
-        "",
-        "## Drawing review",
-        f"- Material: {d['review']['material']}",
-        f"- Features: {', '.join(d['review']['features'])}",
-        f"- Warnings: {'; '.join(d['review']['warnings']) or 'none'}",
-        "",
-        "## BOM",
-        "| # | Part | Material | Qty | Unit weight (kg) |",
-        "|---|------|----------|-----|------------------|",
-    ]
-    for it in d["bom"]["items"]:
-        lines.append(f"| {it['item_no']} | {it['part_number']} {it['description']} | "
-                     f"{it['material']} | {it['quantity']} | {it['unit_weight_kg']} |")
-    lines += ["", "## Historical benchmarks (retrieved)",
-              "| Quote | Part | Unit price (EUR) | Similarity |",
-              "|---|---|---|---|"]
-    for b in d["benchmarks"]:
-        lines.append(f"| {b['quote_id']} | {b['part_number']} | {b['unit_price_eur']:.2f} | {b['similarity']} |")
-    lines += ["", "## Cost breakdown (rule engine, auditable)",
-              "| Line | Amount (EUR) | Formula |", "|---|---|---|"]
-    for c in d["cost_lines"]:
-        lines.append(f"| {c['name']} | {c['amount_eur']:.2f} | {c['formula']} |")
-    lines += ["", f"**Total: {d['total_eur']:,.2f} EUR | Unit price: "
-              f"{d['unit_price_eur']:.2f} EUR/pc**", "", "## Assumptions"]
-    lines += [f"- {a}" for a in d["assumptions"]]
-    lines += ["", "> AI-generated DRAFT. Engineer review and approval required before sending."]
-    return "\n".join(lines)
 
 
 def main() -> None:
@@ -72,7 +45,7 @@ def main() -> None:
         seen.append(ev)
         print(f"[{ev.stage:>15}] {ev.status:<8} {ev.message}", flush=True)
 
-    print("QuotePilot - AI RFQ-to-Quote Pipeline for PrecisionMotion GmbH")
+    print("QuotePilot - AI RFQ-to-Quote Pipeline for PrecisionMotion GmbH (LangGraph)")
     print("-" * 72)
     draft = pipeline.run(args.drawing, args.rfq, on_event=on_event, mode=args.mode)
     data = to_dict(draft)

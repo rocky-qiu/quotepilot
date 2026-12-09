@@ -44,7 +44,7 @@ Show `data/samples/historical_quotes.jsonl` tail to prove the write-back happene
 
 ## 4:30–5:00 · Close with the vibe-coding proof
 
-> "This prototype was built spec-first with Claude Code over three evenings. The architecture decisions are in README.md, 26 stdlib tests pass (including live-LLM failure degradation, extraction guardrail, .env auto-load and per-run mode selection) plus `python scripts/verify.py` runs all three part families (gearbox / servo motor / actuator) through md and PDF inputs, and the terminal path `python scripts/demo_cli.py` reproduces the same result. That is what I understand by 'vibe coding real production-level product' — AI speed, spec discipline, tests as the guardrail."
+> "This prototype was built spec-first over a few evenings, then upgraded to an explicit LangGraph state machine: dual-path extraction with cross-validation, a fail-closed HARD/POLICY rule engine, three interrupt/resume HITL gates with SQLite checkpoints, idempotency and an append-only audit log. 47 tests pass (including kill-the-process-then-resume and conflict-interception), and `python scripts/verify.py` runs all three part families through md and PDF inputs with v1-identical money. That is what I understand by 'vibe coding real production-level product' — AI speed, spec discipline, tests as the guardrail."
 
 ## Fallback if live demo fails
 

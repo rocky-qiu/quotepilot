@@ -3,37 +3,45 @@
 > Working prototype for the IndustrialMind.ai **Solution Design Challenge** (Option B — Vibe Coding Prototype).
 > Customer case: **PrecisionMotion GmbH** (Germany, 2,500 employees, 150 engineers, plants in DE/PL/CN).
 
-**One line:** upload an RFQ + engineering drawing → 3 agents produce a costed quotation **draft** → an engineer reviews, corrects and approves → the correction is written back into the engineering knowledge base.
+**One line:** upload an RFQ + engineering drawing → a **LangGraph state machine** with dual-path extraction, cross-validation, a fail-closed rule engine and three HITL interrupt gates produces a costed quotation **draft** → an engineer resolves conflicts, confirms policy exceptions and approves → the decision is audited and written back into the engineering knowledge base.
 
 ```
 RFQ + Drawing
-   -> [Agent 1] Drawing Review     features / GD&T / DFM warnings
-   -> [Agent 2] BOM Generation     structured material list
-   -> [RAG]     Knowledge Search   comparable historical quotations
-   -> [rules]   Cost Engine        auditable cost breakdown (NO LLM arithmetic)
-   -> [Agent 3] Quotation          draft + commercial assumptions
-   -> [HITL]    Engineer gate      adjust price, comment, approve
-   -> knowledge write-back         next quote learns from this decision
+   -> parse                  text layer (md / PDF via PyMuPDF) + sha256
+   -> extract_one x2         Send-parallel DUAL-PATH extraction (rules + LLM reader)
+   -> cross-validate         per-field 5 outcomes; CONFLICT is never auto-arbitrated
+   -> [HITL1] field confirm  engineer adjudicates identity/quantity conflicts
+   -> BOM -> Knowledge Search (RAG) -> Cost Engine (NO LLM arithmetic)
+   -> review                 HARD rules (block) + POLICY rules (confirmable)
+   -> [HITL2] commercial     e.g. TARGET_BELOW_COST: confirm or drop BOM line
+   -> draft report           findings + review reasons, fully auditable
+   -> [HITL3] engineer gate  adjust price, comment, approve  (checkpoint-resumable)
+   -> export                 quote JSON/MD + knowledge write-back + audit row
 ```
+
+Every state transition is checkpointed (SQLite, `durability="sync"`): kill the process between gates, restart, resume by `thread_id`. Every HITL answer is an append-only row in `out/audit.jsonl`.
 
 ## Why this scope
 
 The assignment allows "one or more" of five agents. This prototype deliberately covers **one end-to-end chain** instead of five shallow demos. It maps directly to PrecisionMotion's largest number (15,000 RFQs/year) and to IndustrialMind's flagship **AI for Engineering** workflow (drawing → BOM → cost → quotation, "10 days → under 1 day" case).
 
-## Quick start (zero dependencies — runs today)
+## Quick start
 
-**Windows one-click**: double-click `start.bat` in this folder. It starts the web server and opens `http://127.0.0.1:8765` in your browser automatically. If the port is already in use, it just opens the browser (no duplicate server). Keep this window open; Ctrl+C stops the server.
+**Requires Python ≥ 3.10** (LangGraph minimum) and `pip install -r requirements.txt`. Use `-i https://mirrors.aliyun.com/pypi/simple/` if PyPI is slow.
+
+**Windows one-click**: double-click `start.bat` in this folder. It picks a suitable interpreter (WorkBuddy 3.13 → PATH python → `py -3`), starts the web server and opens `http://127.0.0.1:8765` automatically. If the port is already in use, it just opens the browser. Ctrl+C stops the server.
 
 ```bash
 cd quotepilot
-python scripts/demo_cli.py                 # terminal: full pipeline + out/*.json + out/*.md
+pip install -r requirements.txt
+python scripts/demo_cli.py                 # terminal: full graph run + out/*.json + out/*.md
 python scripts/demo_cli.py --approve 63.50 --comment "Aligned with H-2026-0022"
 python scripts/verify.py                   # acceptance: 3 samples x (md + pdf), pass/fail table
-python -m unittest discover -s tests -v    # stdlib-only tests
-python scripts/serve.py                    # web UI: http://127.0.0.1:8765 (upload your own PDF/MD or use samples)
+python -m unittest discover -s tests -v    # 47 tests: graph, cross-validation, HITL resume, rules, idempotency
+python scripts/serve.py                    # web UI: http://127.0.0.1:8765
 ```
 
-Core (`core/`) is **standard library only** and runs on Python 3.8+ (verified on 3.8 and 3.13). No API key, no network, no install is required — the whole chain runs offline in `mock` mode. This is intentional: a recorded demo must never fail because an LLM endpoint is down.
+No API key is required — the whole graph runs offline in `mock` mode (demo safety net). Test runners never load `.env`: unit tests never make billable API calls.
 
 ### Sample data (fictional, PrecisionMotion-shaped)
 
@@ -85,9 +93,18 @@ Design boundary worth defending in the interview: engineering data (material gra
 ## Optional: production-shaped API layer
 
 ```bash
-pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8765    # same UI + real SSE at POST /api/stream
+uvicorn app.main:app --reload --port 8765    # same UI + same API contract as serve.py
 ```
+
+Both servers expose the interrupt/resume HITL contract:
+
+```
+POST /api/run      {drawing?, rfq?, mode?, request_id?} -> {thread_id, status, interrupted, pending, draft?, events}
+GET  /api/pending?thread_id=...                          -> open HITL questions (deterministic IDs)
+POST /api/answer   {thread_id, answers}                  -> resume from the interrupt
+```
+
+`request_id` is idempotent: a repeated id returns the stored response instead of re-running the graph. Uploads are sha256-deduped. Checkpoints live in `out/checkpoints.sqlite` — kill the server between gates, restart, and `/api/answer` resumes exactly where it stopped.
 
 ## Optional: real LLM (live mode)
 
@@ -115,41 +132,46 @@ Any OpenAI-compatible endpoint works (DashScope, OpenAI, local vLLM). In live mo
 | # | Decision | Reason |
 |---|---|---|
 | 1 | **Costs are computed by a rule engine, not an LLM** | Manufacturing customers can tolerate slow AI, not wrong money that cannot be explained. Every cost line carries a human-readable `formula`. |
-| 2 | **Same schema validation + JSON repair in both modes** | Production-grade structured output (Pydantic in web layer); mock mode proves the pipeline contract without a model. |
-| 3 | **HITL gate before anything is "sent"** | Mirrors IndustrialMind's `human control` principle: AI drafts 8D/CAPA / quotations, engineers approve. |
-| 4 | **Every engineer correction is written back to the knowledge base** | "Engineering knowledge never leaves with people" — the platform's core value narrative. |
-| 5 | **Core has zero third-party dependencies** | Demo reliability + the boundary between business logic and delivery layer is explicit. |
-| 6 | **Retrieval is deterministic token-overlap in the prototype** | Production: hybrid BM25 + vector + rerank + parent-chunk backtracking (documented in docs/ARCHITECTURE.md). |
-| 7 | **Explicit state machine, not a framework** | LangGraph/CrewAI would be used in production for branches, retries and interrupts; here a 6-stage pipeline is easier to audit. |
+| 2 | **Dual-path extraction with per-field cross-validation** | A rules engine and the LLM read the same documents independently; five outcomes per field (`AGREE/CONFLICT/LOW_CONFIDENCE/SINGLE_PATH/BOTH_NULL`). CONFLICT on a critical field empties it and asks the engineer — **never auto-arbitrated**. Catches LLM hallucinations like GB-2200→GB-2202 deterministically. |
+| 3 | **Two-layer findings: HARD vs POLICY** | Engineering truth (part-number mismatch, unknown material) fails the run closed — no draft, no export. Commercial policy (target below cost) is confirmable by the engineer and rides as an overridden warning with a policy reference. |
+| 4 | **HITL = explicit interrupts with checkpoints** | Three gates (field confirm / commercial review / engineer approval) are LangGraph `interrupt()` calls with deterministic question IDs, SQLite-backed and resumable after a process kill. The demo IS the production control flow, not a mock of it. |
+| 5 | **Every human decision is audited append-only** | `out/audit.jsonl`: field adjudications, policy overrides (with reason), price edits (before/after). Approvals write back to the knowledge base — "engineering knowledge never leaves with people". |
+| 6 | **Idempotency at two levels** | Upload bytes dedupe by sha256; `request_id` replays return the stored response. Safe retries are free. |
+| 7 | **Retrieval is deterministic token-overlap in the prototype** | Production: hybrid BM25 + vector + rerank + parent-chunk backtracking (documented in docs/ARCHITECTURE.md). |
 
 ## Directory layout
 
 ```
 quotepilot/
 ├── config.json           # default / fallback / available UI languages
-├── core/                 # zero-dependency business logic
-│   ├── schemas.py        # typed contracts (dataclasses)
-│   ├── parsing.py        # document parsing (PDF via optional PyMuPDF)
-│   ├── llm.py            # OpenAI-compatible client + deterministic mock + JSON repair
-│   ├── agents.py         # DrawingReview / BOM / Quotation agents
+├── core/                 # business logic (pydantic v2 models; Python >= 3.10)
+│   ├── schemas.py        # typed contracts: DrawingReview/BOM/Draft/Finding/ExtractFinding
+│   ├── parsing.py        # document parsing (PDF via PyMuPDF)
+│   ├── llm.py            # OpenAI-compatible client + deterministic mock + JSON repair + .env loader
+│   ├── agents.py         # BOM / Quotation LLM wrappers (extraction lives in extract/)
+│   ├── extract/          # dual-path engines + cross_validator (5 outcomes, no auto-arbitration)
+│   ├── review/           # HARD/POLICY rule registry + quoting rule catalog (fail-closed)
+│   ├── storage/          # audit.jsonl (append-only) + idempotency (request_id, sha256 dedupe)
+│   ├── graph/            # LangGraph: state / nodes / builder (Send fan-out, interrupts, checkpoints)
 │   ├── knowledge.py      # RAG retrieval + write-back
-│   ├── costing.py        # rule engine: material prices + process hour rates
-│   ├── store.py          # SQLite drafts + HITL approval
+│   ├── costing.py        # rule engine: material prices + process hour rates (LLM never prices)
+│   ├── store.py          # SQLite drafts + legacy approval
+│   ├── report.py         # customer-facing quote markdown renderer
 │   ├── i18n.py           # locale catalogue loader (presentation layer)
-│   └── pipeline.py       # orchestration + stage events
-├── app/main.py           # optional FastAPI layer (SSE stream)
+│   └── pipeline.py       # facade: auto-resolves HITL1/2, stops at HITL3 (CLI/tests contract)
+├── app/main.py           # optional FastAPI layer (same contract as serve.py)
 ├── scripts/
 │   ├── demo_cli.py       # one-command terminal demo
-│   ├── serve.py          # zero-dependency HTTP server (UI + upload + event replay)
+│   ├── serve.py          # stdlib HTTP server (UI + upload + interrupt/answer API)
 │   ├── make_samples.py   # regenerates sample PDFs from the .md masters (needs reportlab)
-│   └── verify.py         # acceptance: all samples through the pipeline, pass/fail table
+│   └── verify.py         # acceptance: all samples through the graph, pass/fail table
 ├── web/
-│   ├── index.html        # UI + file upload + engineer review panel (zh/en switchable)
+│   ├── index.html        # UI + upload + HITL question panels + findings table (zh/en)
 │   └── i18n.json         # zh/en strings, stage events, headers, term overrides
-├── data/                 # material prices, process rules, samples (md+pdf x3 parts, 25 historical quotes)
+├── data/                 # material prices, process rules, samples (md+pdf x3 parts, 20 historical quotes)
 ├── docs/                 # ARCHITECTURE / BUSINESS_CASE / ROADMAP / DEMO_SCRIPT
-├── tests/                # stdlib unittests: pipeline + i18n integrity
-└── out/                  # generated drafts + SQLite db (gitignored)
+├── tests/                # 47 unittests: pipeline, cross-validation, interrupt/resume, rules, idempotency, i18n
+└── out/                  # generated drafts + SQLite db + checkpoints + audit.jsonl (gitignored)
 ```
 
 ## Sample run (verified)

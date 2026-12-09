@@ -47,6 +47,16 @@
       "btn.approve": "Approve & release",
       "hitl.note": "Approval writes the corrected price back into the knowledge base → future quotes learn from this decision.",
       "ok.approved": "APPROVED · {p} EUR/pc · correction written back to knowledge base",
+      "card.findings": "Rule engine findings (HARD / POLICY)",
+      "card.pending": "HITL · Questions for the engineer",
+      "btn.submitAnswers": "Submit answers & continue",
+      "pending.paths": "path A (rules) / path B (LLM)",
+      "pending.confirm": "confirm with warning",
+      "pending.reject": "reject quote",
+      "pending.reason": "reason (optional)",
+      "findings.overridden": "overridden",
+      "ok.completed": "COMPLETED · {id} exported (out/*.json + .md) · knowledge write-back done",
+      "run.failed": "Run failed (fail-closed)",
       "foot": "Architecture: LLM understands & explains · rule engine computes money · HITL gates every output · corrections feed the knowledge base. See README.md.",
       "status.draft": "draft",
       "status.approved": "approved",
@@ -94,6 +104,16 @@
       "btn.approve": "批准并发布",
       "hitl.note": "批准后，修正价格回写知识库 → 后续报价会学习本次决策。",
       "ok.approved": "已批准 · {p} EUR/件 · 修正已回写知识库",
+      "card.findings": "规则引擎发现项（HARD / POLICY）",
+      "card.pending": "HITL · 待工程师回答的问题",
+      "btn.submitAnswers": "提交回答并继续",
+      "pending.paths": "路径 A（规则）/ 路径 B（LLM）",
+      "pending.confirm": "确认（带警告继续）",
+      "pending.reject": "拒绝报价",
+      "pending.reason": "原因（可选）",
+      "findings.overridden": "已人工确认",
+      "ok.completed": "已完成 · {id} 已导出（out/*.json + .md）· 知识库回写完成",
+      "run.failed": "运行失败（fail-closed）",
       "foot": "架构：LLM 负责理解与解释 · 规则引擎负责算钱 · HITL 闸口管控每一次输出 · 人工修正回流知识库。详见 README.md。",
       "status.draft": "草稿",
       "status.approved": "已批准",
@@ -103,20 +123,28 @@
   "stages": {
     "en": {
       "parse": "Parse",
-      "drawing_review": "Drawing Review",
+      "extract": "Dual Extract",
+      "drawing_review": "Cross-Validate",
       "bom": "BOM",
       "retrieve": "Knowledge Search",
       "cost": "Cost Engine",
+      "review": "Rule Review",
       "draft": "Quotation",
+      "approve": "Approval",
+      "export": "Export",
       "error": "Error"
     },
     "zh": {
       "parse": "文档解析",
-      "drawing_review": "图纸评审",
+      "extract": "双路抽取",
+      "drawing_review": "交叉校验",
       "bom": "BOM 生成",
       "retrieve": "知识检索",
       "cost": "成本引擎",
+      "review": "规则审查",
       "draft": "报价草稿",
+      "approve": "审批",
+      "export": "导出",
       "error": "异常"
     }
   },
@@ -134,7 +162,8 @@
       "cost.done": "Total {total} EUR",
       "draft.running": "Agent 3/3 · drafting quotation with assumptions",
       "draft.done": "Draft {id} awaiting engineer approval",
-      "drawing_review.warning": "Live LLM unreachable — degraded to offline extraction",
+      "drawing_review.warning": "Extraction conflict / LLM degraded — see findings",
+      "extract.warning": "Live LLM unreachable — degraded to offline extraction",
       "bom.warning": "Live LLM unreachable — degraded to offline extraction",
       "draft.warning": "Live LLM unreachable — degraded to offline extraction"
     },
@@ -151,7 +180,8 @@
       "cost.done": "合计 {total} EUR",
       "draft.running": "Agent 3/3 · 生成报价草稿与假设条件",
       "draft.done": "草稿 {id} 待工程师审批",
-      "drawing_review.warning": "线上 LLM 不可达，已降级为离线规则抽取",
+      "drawing_review.warning": "抽取冲突 / LLM 已降级——详见发现项",
+      "extract.warning": "线上 LLM 不可达，已降级为离线规则抽取",
       "bom.warning": "线上 LLM 不可达，已降级为离线规则抽取",
       "draft.warning": "线上 LLM 不可达，已降级为离线规则抽取"
     }
@@ -160,12 +190,14 @@
     "en": {
       "bom": ["#", "Part", "Material", "Qty", "Weight kg"],
       "bench": ["Quote", "Part", "EUR/pc", "Similarity"],
-      "cost": ["Line", "EUR", "Formula"]
+      "cost": ["Line", "EUR", "Formula"],
+      "findings": ["Rule", "Layer", "Verdict", "Message"]
     },
     "zh": {
       "bom": ["#", "零件", "材料", "数量", "单重 kg"],
       "bench": ["报价单", "零件", "EUR/件", "相似度"],
-      "cost": ["成本项", "EUR", "计算公式"]
+      "cost": ["成本项", "EUR", "计算公式"],
+      "findings": ["规则", "层级", "结论", "说明"]
     }
   },
   "terms": {

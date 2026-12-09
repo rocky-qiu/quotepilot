@@ -13,6 +13,7 @@ import json
 import re
 from pathlib import Path
 
+from core.materials import material_matches
 from core.schemas import BOM, CostLine, DrawingReview
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,7 +24,7 @@ RULES_JSON = ROOT / "data" / "process_rules.json"
 def _material_price(material: str) -> float:
     with PRICE_CSV.open(encoding="utf-8-sig") as f:
         for row in csv.DictReader(f):
-            if row["material"].lower() in material.lower():
+            if material_matches(row["material"], material):
                 return float(row["eur_per_kg"])
     return 3.20  # fallback: alloy steel
 
@@ -57,7 +58,7 @@ def compute(bom: BOM, review: DrawingReview, qty: int) -> list[CostLine]:
 
     price = _material_price(review.material)
     mat = total_kg * price
-    lines.append(CostLine("Material", round(mat, 2), f"{total_kg:.2f} kg x {price:.2f} EUR/kg"))
+    lines.append(CostLine(name="Material", amount_eur=round(mat, 2), formula= f"{total_kg:.2f} kg x {price:.2f} EUR/kg"))
 
     process_sum = 0.0
     for proc in select_processes(review):
@@ -68,19 +69,18 @@ def compute(bom: BOM, review: DrawingReview, qty: int) -> list[CostLine]:
             hours = qty * cfg["hours_per_piece"]
         amount = hours * cfg["eur_per_hour"]
         process_sum += amount
-        lines.append(CostLine(proc.replace("_", " ").title(), round(amount, 2),
-                              f"{hours:.2f} h x {cfg['eur_per_hour']:.2f} EUR/h"))
+        lines.append(CostLine(name=proc.replace("_", " ").title(), amount_eur=round(amount, 2), formula=f"{hours:.2f} h x {cfg['eur_per_hour']:.2f} EUR/h"))
 
     overhead = (mat + process_sum) * r["overhead_rate"]
-    lines.append(CostLine("Overhead", round(overhead, 2),
+    lines.append(CostLine(name="Overhead", amount_eur=round(overhead, 2), formula=
                           f"({mat:.2f} + {process_sum:.2f}) x {r['overhead_rate']:.0%}"))
 
     tooling = r["tooling_eur"]
-    lines.append(CostLine("Tooling (amortized)", round(tooling, 2), "one-time fixture / amortized"))
+    lines.append(CostLine(name="Tooling (amortized)", amount_eur=round(tooling, 2), formula= "one-time fixture / amortized"))
 
     subtotal = sum(c.amount_eur for c in lines)
     margin = subtotal * r["margin_rate"]
-    lines.append(CostLine("Margin", round(margin, 2), f"{subtotal:.2f} x {r['margin_rate']:.0%}"))
+    lines.append(CostLine(name="Margin", amount_eur=round(margin, 2), formula= f"{subtotal:.2f} x {r['margin_rate']:.0%}"))
     return lines
 
 

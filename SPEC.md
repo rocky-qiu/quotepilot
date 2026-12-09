@@ -1,67 +1,146 @@
-# SPEC — QuotePilot Refactor (FDE Solution Design Challenge, Option B)
+# SPEC — QuotePilot v2: LangGraph Orchestration Upgrade (port from ReimbursementAgent)
 
-> **中文摘要**：本次重构把现有 quotepilot demo 按解题报告「3 晚计划」压缩到 1 个下午完成。
-> 核心差距 4 项：① 样例是 .md 文本，没有真实 PDF（Day1 验收要求"输入 PDF → 输出 JSON"）；
-> ② 只有 1 份图纸样例，报告要求 2-3 份对口 PrecisionMotion 业务（齿轮箱/伺服电机/执行器）；
-> ③ Web UI 不能上传文件，只能跑内置样例；④ 缺一条命令的端到端验收脚本。
-> RAG / 成本引擎 / HITL / SSE / i18n / 文档均已存在，不推倒重写，只做补齐与加固。
+> **中文摘要**：v2 是一次重大架构升级——把手写 `pipeline.py` 状态机替换为 **LangGraph 显式状态机**，并从差旅报销 Agent（`D:\ReimbursementAgent`，2026-12-07 已通读其源码与架构文档）移植 8 个生产级设计点：
+> ① 双路抽取 + 字段级交叉校验五态（CONFLICT 不自动仲裁 → 转人工）；② HARD/POLICY 两层可解释 Finding 规则引擎（fail-closed）；③ 三类 HITL 中断（字段确认 / 商务复核 / 工程师审批）+ checkpoint 断点恢复；④ 幂等（文件 sha256 查重 + request_id）；⑤ append-only 审计日志；⑥ Send 并行扇出 + add reducer 汇聚；⑦ GraphContext 依赖注入（运行依赖不进 checkpoint）；⑧ 显式 mock provider 纪律（缺凭据报错，不静默造假数据）。
+> **代价**：`core/` 不再 stdlib-only；Python 最低版本升到 3.10+；schemas 从 dataclasses 迁到 pydantic v2。成本引擎、i18n、样例、模式配置全部保留。**先确认本 spec 再动代码。**
 
-- **Date**: 2026-12-06
-- **Scope**: refactor existing `quotepilot/` demo in place (no rewrite)
-- **Constraint**: one afternoon; `core/` stays stdlib-only; offline mock mode must always work
+- **Date**: 2026-12-07
+- **Status**: SHIPPED (2026-12-07) — all P0–P3 delivered, 47 tests green, verify.py PASS
+- **Supersedes**: v1 spec (2026-12-06, all items DONE, kept as record in Appendix A)
 
 ---
 
-## 1. Goal & Acceptance (from the 3-night plan, compressed)
+## 1. Why now
 
-| Plan item | Acceptance criterion | Status today |
+The v1 spec explicitly deferred LangGraph as *"production path only"* (§3 non-goals). This upgrade **is that production step**, using ReimbursementAgent as the proven reference implementation (same DashScope LLM, same mock/live discipline, already reviewed in depth).
+
+Interview narrative upgrade: v1 says *"spec-first, tests as guardrail"*; v2 adds *"explicit orchestration: interrupt/resume HITL, fail-closed rule engine, idempotency — the difference between a demo and a deployable agent"*.
+
+## 2. Source design inventory → target mapping
+
+| # | ReimbursementAgent design point | QuotePilot v2 equivalent | Priority |
+|---|---|---|---|
+| S1 | `StateGraph` + `Send` fan-out + `add`-reducer channels (`graph/builder.py`, `state.py`) | `core/graph/builder.py`: `extract_one` Send-parallel over drawing + RFQ files; results merge via reducer | P0 |
+| S2 | Dual-path extraction + field-level cross-validation, 5 outcomes `AGREE/CONFLICT/LOW_CONFIDENCE/SINGLE_PATH/BOTH_NULL`, **no auto-arbitration** (`extract/cross_validator.py`) | Rule-based extractor (mock regex) **and** LLM extractor (live) run as two paths; critical fields compared per-field; CONFLICT empties the field and interrupts for human input | P0 |
+| S3 | Two-layer Finding model: HARD (no override) vs POLICY (confirmable warning), registry decorators, fail-closed engine (`compliance/registry.py`, `schemas.Finding`) | `core/review/` rule registry: engineering-hard rules vs commercial-policy rules; engine exception → whole run FAILED before any side effect | P1 |
+| S4 | Three HITL interrupts + `interrupt()/Command(resume=...)` + checkpoint durability="sync" + deterministic question IDs (`nodes.py`, `service.py`) | ① field confirm (extraction conflicts) ② commercial review (POLICY FAIL: drop BOM line or confirm-with-warning) ③ engineer approval (existing approve, upgraded to resumable interrupt) | P1 |
+| S5 | Idempotency: file-level sha256 dedupe + request-level `(tenant, request_id)` + content hash | Upload dedupe by sha256; `POST /api/run` with `request_id` returns existing quote instead of re-running | P2 |
+| S6 | Append-only `audit_log` (HITL answers, finance reviews, drops) | `out/audit.jsonl` append-only: every HITL answer, override, price edit with actor + before/after | P2 |
+| S7 | `GraphContext(object_store, db)` — runtime deps injected per-call, never into checkpoint | `GraphContext(store, knowledge)`; checkpoint serde allowlist for domain models | P0 |
+| S8 | Mock provider discipline: missing credentials → hard error, deterministic mock only when explicit | Already 80% present (llm.py mock/live/degrade); upgrade: degradation emits a Finding, not just a timeline warning | P0 |
+
+## 3. Architecture decisions & trade-offs (must accept before coding)
+
+| ID | Decision | Trade-off accepted |
 |---|---|---|
-| Day1: sample data (drawing PDF, RFQ, 20 historical quotes) | CLI: input PDF → structured JSON out | ⚠️ 25 quotes exist ✓; samples are .md only, **no real PDF** ✗ |
-| Day1: FastAPI skeleton + doc parsing + LLM extraction (Pydantic) | single drawing runs end to end | ✓ exists (`app/main.py`, `core/parsing.py`, `core/llm.py`) |
-| Day2: RAG benchmarks + cost engine + quote draft; pipeline + SSE | one command: drawing → BOM → draft | ✓ exists; SSE only in FastAPI layer, `serve.py` needs verification |
-| Day3: Web UI + HITL panel; README + recording + packaging | full browser demo | ⚠️ UI + HITL exist; **no file upload** ✗; recording pending (manual) |
+| D1 | `langgraph` + `langgraph-checkpoint-sqlite` + `pydantic v2` become **real dependencies** | `core/` is no longer stdlib-only; README quick-start changes from "zero deps" to "pip install -r requirements.txt" |
+| D2 | **Python ≥ 3.10** required (LangGraph minimum) | Drops the 3.8.6 compat verified in v1; user's `C:\Program Files\python` (3.8.6) can no longer run it — README must say so |
+| D3 | `core/schemas.py` dataclasses → **pydantic v2 models** | Rewrite; money stays `Decimal`, serialized as str in checkpoints |
+| D4 | Checkpoint = `AsyncSqliteSaver` (single instance) + `asyncio.Lock` thread lock | Postgres/Redis multi-instance documented only, not built |
+| D5 | LLM boundary unchanged — **LLM never computes money**; `core/costing.py` untouched | — |
+| D6 | Offline mock run must work with deps installed but **no network, no API key** | Demo safety preserved; live mode opt-in via `.env` as today |
 
-## 2. Gap list (the actual refactor scope)
+## 4. Target graph
 
-### P0 — Realistic sample data (blocks Day-1 acceptance)
-- **G1**: No PDF samples. `parsing.py` supports PDF via optional PyMuPDF but nothing exercises it.
-  - Add `scripts/make_samples.py` — generates realistic PDFs with `reportlab` (new optional dep, samples-generation only, `core/` stays stdlib):
-    - `data/samples/drawing_GB-2200.pdf` — gearbox output shaft: title block (part no, material 42CrMo4, weight), dimensions/tolerance table, heat treatment, surface finish, one deliberate missing-datum note (drives the DFM warning).
-    - `data/samples/rfq_PM-2026-0412.pdf` — RFQ: customer, qty 120, target price 68.00 EUR, lead time, delivery terms.
-  - Keep existing `.md` samples as zero-dependency fallbacks.
-- **G2**: Only one drawing. Report requires 2–3 samples matching PrecisionMotion lines.
-  - Add `drawing_SM-1100.pdf/.md` (servo motor flange, C45, qty 400) + matching RFQ.
-  - Add `drawing_AC-3050.pdf/.md` (actuator lead screw nut, CuSn12, qty 60) + matching RFQ.
+```
+START → parse ──→ extract_one ×2 (Send: drawing, rfq) ──→ ask_field_confirm ──→ bom
+                (format detect + sha dedupe)   (add-reducer merge)   (HITL① if CONFLICT/LOW_CONF/SINGLE_PATH)
+  → benchmark → costing (fail-closed) → review (HARD → POLICY)
+  → ask_commercial_review (HITL②, only if POLICY FAIL pending) → finalize
+  → draft_report → ask_engineer_approval (HITL③, only if review_reasons non-empty)
+  → export (quote JSON/MD + knowledge write-back) → END
+```
 
-### P1 — CLI end-to-end on PDF
-- **G3**: `demo_cli.py --drawing <pdf> --rfq <pdf>` must produce `out/*.json + out/*.md` with the same schema as .md runs. Add `tests/test_pdf_pipeline.py` (skipped gracefully if PyMuPDF absent).
+Conditional edges mirror the reimbursement graph: fail-closed cost/review errors short-circuit to `draft_report` with status FAILED; no-POLICY-fail path skips HITL②; clean quotes skip HITL③.
 
-### P2 — Web upload + SSE parity
-- **G4**: UI cannot upload files. Add `POST /api/upload` (multipart, drawing + RFQ, PDF/MD/TXT) to both `app/main.py` and `scripts/serve.py`; uploaded files stored under `out/uploads/`, pipeline runs on them. UI: two file inputs + run button; falls back to built-in samples when empty.
-- **G5**: Verify `scripts/serve.py` SSE/progress endpoint matches FastAPI `/api/stream` event contract (`stage/status/message/payload`); align if diverged.
+## 5. Domain model changes
 
-### P3 — Verification & packaging
-- **G6**: `scripts/verify.py` — one command runs all 3 samples (md + pdf where available), prints pass/fail table: parse → review → BOM → benchmarks → cost → draft.
-- **G7**: README: update Quick start (PDF samples, upload, verify command); add `pymupdf`/`reportlab` to `requirements.txt` as optional with comments.
-- **G8**: `python -m unittest discover -s tests` all green (existing 6 + new).
+**New `Finding`** (ported verbatim semantics): `rule_id, layer(HARD|POLICY), verdict(PASS|WARN|FAIL), overridable, allowed_override_roles, policy_ref, message, evidence, remediation, input_refs, override_by/reason/overridden`.
 
-## 3. Explicit non-goals (per report §8 anti-patterns)
-- No new agents, no 5-agent sprawl.
-- No UI polish beyond upload controls; no frontend framework.
-- No LLM arithmetic anywhere; cost engine untouched except bug fixes.
-- No LangGraph/framework migration (documented as production path only).
-- No screen recording in this task — manual step, script in `docs/DEMO_SCRIPT.md`.
+**Dual-path extraction + cross-validation** (`core/extract/cross_validator.py`), per-field policy:
 
-## 4. Risks & mitigations
+| Field | Mode | Critical | Normalizer |
+|---|---|---|---|
+| part_number | exact | yes | id |
+| material | exact | yes | material alias |
+| quantity | numeric | yes | int |
+| target_price | numeric ±0.01 | yes | amount |
+| delivery_date | exact | yes | date |
+| part_name | fuzzy ≥0.90 | no | text |
+| tolerances | fuzzy ≥0.85 | no | text |
+
+**QuoteState** (TypedDict): input files; `extracted/extract_findings/errors` as `add` channels; `review/bom/benchmarks/cost_lines/draft` last-value; `dropped_items` custom merge reducer; `resolved_answers`, `manual_edits`; `policy_warnings`, `review_reasons`; `report`, `status`, `stage`.
+
+## 6. Rule catalog (quoting domain)
+
+**HARD (no override, blocks release):**
+- `PART_NUMBER_MISMATCH` — drawing part no ≠ RFQ part no (extends the v1 GB-2202 guardrail)
+- `MATERIAL_UNKNOWN` — material not in price table (current silent 3.20 fallback becomes a hard stop)
+- `QUANTITY_MISSING` / `CRITICAL_DIMENSION_MISSING`
+- `COST_ENGINE_ERROR` — fail-closed on costing exception
+
+**POLICY (confirmable, rides as warning):**
+- `TARGET_BELOW_COST` — customer target < computed unit price (the SM-1100 story, now a first-class rule)
+- `MARGIN_BELOW_FLOOR`, `NO_SIMILAR_BENCHMARK`, `TIGHT_LEAD_TIME`, `MANUAL_EDIT`
+
+`review_reasons` = confirmed policy warnings + warns + manual edits → drives HITL③.
+
+## 7. Keep vs replace
+
+| Keep (untouched) | Replace |
+|---|---|
+| `core/costing.py` deterministic engine | `core/pipeline.py` → `core/graph/{builder,state,nodes,schemas}.py` |
+| `core/llm.py` mock/live/degrade | dataclasses `core/schemas.py` → pydantic v2 |
+| i18n (`web/i18n.json`) | `core/agents.py` → node-internal extractors (dual-path) |
+| samples (md + PDF), `make_samples.py` | `core/store.py` → `core/storage/` (audit + idempotency + dedupe) |
+| mode config (auto/mock/live) | HITL approve endpoint → interrupt/resume with `thread_id` |
+| 26 existing tests (must stay green) | SSE/event replay → graph `astream` updates/values |
+
+## 8. Server/API changes
+
+- `POST /api/run` → `{thread_id, status, interrupted, draft?}` (runs until first interrupt or END)
+- `GET  /api/pending?thread_id=…` → open HITL questions (deterministic question IDs)
+- `POST /api/answer` → resume with `Command(resume=…)`; validated against pending payload (role-less single-engineer demo, documented)
+- Both `scripts/serve.py` and `app/main.py` keep identical contracts; upload endpoint unchanged.
+
+## 9. Scope & acceptance
+
+**P0 — graph core**: schemas/state/builder/nodes; dual-path extraction + cross-validator; SQLite checkpoint; fail-closed costing. *Tests*: cross-validation 5 outcomes; interrupt→resume round-trip; mock pipeline result equals v1 numbers (GB-2200 7,481.01 / SM-1100 29.50 / AC-3050 40.86).
+
+**P1 — review engine + HITL②**: HARD/POLICY registry; findings rendered in draft JSON/MD + web review panel; commercial-review interrupt.
+
+**P2 — idempotency + audit + API**: sha256 upload dedupe; request_id idempotency; `audit.jsonl`; pending/answer endpoints; UI pending list + answer form.
+
+**P3 — packaging**: `verify.py` runs the new graph on all 3 samples; README/DEMO_SCRIPT updated (3.10+ requirement, new deps, HITL resume demo); all tests green (26 old + new).
+
+## 10. Explicit non-goals
+
+- No OCR/vision path (samples have clean text layers; documented as production Path-A).
+- No Redis/Postgres multi-instance, no auth/roles (single-engineer demo), no A2A.
+- No real ERP export (`export` = file output + knowledge write-back).
+- No new LLM agents; LLM still only: extraction path B, BOM drafting fallback, assumption text.
+- No frontend framework; UI only gains pending/answer controls.
+
+## 11. Risks
+
 | Risk | Mitigation |
 |---|---|
-| PyMuPDF/reportlab not installed in demo env | .md fallback keeps zero-dep path green; PDF deps are optional imports with clear error messages |
-| PDF text extraction noisy | Generate PDFs with clean text layer (reportlab, not images); same regex/mock extractor must work on both .md and .pdf |
-| Time overrun | P0+P1 are the must-ship (Day1+Day2 acceptance); P2/P3 can degrade to "CLI-only demo + screenshots" |
+| langgraph install slow in CN | aliyun mirror (proven in v1); pin versions in requirements |
+| User's default python is 3.8.6 | README + start.bat prefer WorkBuddy 3.13; clear error on <3.10 |
+| Checkpoint serde allowlist drift | test: full interrupt/resume round-trip on real models |
+| Number regression vs v1 | acceptance pins exact EUR amounts for all 3 samples |
+| Demo without network | D6 acceptance: mock run green with deps installed, `.env` absent |
 
-## 5. Definition of done (this afternoon)
-1. `python scripts/make_samples.py` → 3 drawings + 3 RFQs as PDF (+ md twins).
-2. `python scripts/demo_cli.py --drawing data/samples/drawing_GB-2200.pdf --rfq data/samples/rfq_PM-2026-0412.pdf` → structured JSON + MD draft.
-3. `python scripts/verify.py` → 3-sample pass table.
-4. Browser: upload PDF pair → streamed progress → HITL approve → write-back visible.
-5. All unit tests green; README updated.
+## 12. Definition of done
+
+1. `python scripts/verify.py` → 3 samples through LangGraph, amounts identical to v1.
+2. Dual-path conflict demo: corrupt one field in a sample → HITL① interrupts → answer via API → run completes, audit row written.
+3. POLICY FAIL (SM-1100 target 22.50 < cost 29.50) → HITL② → confirm-with-warning → HITL③ engineer approval → export + knowledge write-back.
+4. Kill process between interrupts → restart → resume from checkpoint works.
+5. All tests green on Python 3.13; README updated.
+
+---
+
+## Appendix A — v1 spec (2026-12-06, all DONE)
+
+Refactor scope shipped 2026-12-06: PDF samples via reportlab (3 part families + RFQs), CLI PDF end-to-end, web upload + path-traversal guard, `verify.py`, evidence-based process selection, Python 3.8/3.13 dual-version tests, live-LLM degradation, extraction guardrail, mode selector, `start.bat`. GitHub: `rocky-qiu/quotepilot` @ 6df629b.

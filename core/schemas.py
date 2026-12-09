@@ -1,34 +1,43 @@
-"""Typed data contracts shared by all agents.
+"""Typed data contracts shared by all nodes (pydantic v2, SPEC v2 / D3).
 
-Plain dataclasses -> zero dependency, and they mirror the JSON schema
-that a production LLM would be constrained to emit (Pydantic in web layer).
+Money note: v2 keeps float for amounts to honour SPEC D5 (core/costing.py is
+untouched) and to keep the v1-pinned sample totals exact. A production build
+would move to Decimal; the rounding discipline (round(x, 2) at every edge)
+lives in costing.py either way.
+
+State channels carry model_dump() dicts (plain JSON) so checkpoint serde never
+depends on the model registry.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field, asdict
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
 
 
 def to_dict(obj: Any) -> dict:
-    return asdict(obj)
+    if isinstance(obj, BaseModel):
+        return obj.model_dump()
+    if isinstance(obj, dict):
+        return obj
+    raise TypeError(f"to_dict: unsupported {type(obj)!r}")
 
 
-@dataclass
-class DrawingReview:
-    part_number: str
-    part_name: str
-    material: str
-    quantity: int
-    features: list[str] = field(default_factory=list)
-    tolerances: list[str] = field(default_factory=list)
+# ---------------------------------------------------------------- extraction
+class DrawingReview(BaseModel):
+    part_number: str = ""
+    part_name: str = ""
+    material: str = ""
+    quantity: int = 0
+    features: list[str] = Field(default_factory=list)
+    tolerances: list[str] = Field(default_factory=list)
     heat_treatment: str = ""
     surface_finish: str = ""
-    warnings: list[str] = field(default_factory=list)  # missing dims / DFM risks
-    evidence: list[str] = field(default_factory=list)  # source text snippets
+    warnings: list[str] = Field(default_factory=list)   # missing dims / DFM risks
+    evidence: list[str] = Field(default_factory=list)   # source text snippets
 
 
-@dataclass
-class BOMItem:
+class BOMItem(BaseModel):
     item_no: int
     part_number: str
     description: str
@@ -38,14 +47,12 @@ class BOMItem:
     unit: str = "pcs"
 
 
-@dataclass
-class BOM:
-    items: list[BOMItem] = field(default_factory=list)
+class BOM(BaseModel):
+    items: list[BOMItem] = Field(default_factory=list)
     source: str = "drawing"
 
 
-@dataclass
-class Benchmark:
+class Benchmark(BaseModel):
     quote_id: str
     part_number: str
     description: str
@@ -54,15 +61,13 @@ class Benchmark:
     note: str = ""
 
 
-@dataclass
-class CostLine:
+class CostLine(BaseModel):
     name: str
     amount_eur: float
     formula: str  # auditable: how the number was computed
 
 
-@dataclass
-class QuotationDraft:
+class QuotationDraft(BaseModel):
     quote_id: str
     customer: str
     part_number: str
@@ -70,19 +75,58 @@ class QuotationDraft:
     quantity: int
     review: DrawingReview
     bom: BOM
-    benchmarks: list[Benchmark]
-    cost_lines: list[CostLine]
+    benchmarks: list[Benchmark] = Field(default_factory=list)
+    cost_lines: list[CostLine] = Field(default_factory=list)
     total_eur: float
     unit_price_eur: float
     currency: str = "EUR"
-    status: str = "draft"  # draft -> approved -> sent
+    status: str = "draft"  # draft -> approved -> sent | failed
     engineer_comment: str = ""
-    assumptions: list[str] = field(default_factory=list)
+    assumptions: list[str] = Field(default_factory=list)
 
 
-@dataclass
-class StageEvent:
+class StageEvent(BaseModel):
     stage: str
-    status: str  # running | done | warning
+    status: str  # running | done | warning | error
     message: str
-    payload: dict = field(default_factory=dict)
+    payload: dict = Field(default_factory=dict)
+
+
+# ------------------------------------------------- cross-validation (SPEC §5)
+Outcome = Literal["AGREE", "CONFLICT", "LOW_CONFIDENCE", "SINGLE_PATH", "BOTH_NULL"]
+
+
+class ExtractFinding(BaseModel):
+    """One field-level cross-validation result. CONFLICT is never auto-arbitrated."""
+    field: str
+    outcome: Outcome
+    critical: bool
+    path_a: Any = None          # rules-engine value
+    path_b: Any = None          # LLM-reader value
+    source_a: str = ""          # which document path A read it from
+    source_b: str = ""
+    similarity: float | None = None
+    note: str = ""
+
+
+# ------------------------------------------------------------ findings (SPEC §5)
+Layer = Literal["HARD", "POLICY"]
+Verdict = Literal["PASS", "WARN", "FAIL"]
+
+
+class Finding(BaseModel):
+    """Review-engine output. HARD FAIL blocks release, no override.
+    POLICY FAIL is confirmable by the engineer (rides as warning)."""
+    rule_id: str
+    layer: Layer
+    verdict: Verdict
+    overridable: bool = False
+    allowed_override_roles: list[str] = Field(default_factory=list)
+    policy_ref: str = ""
+    message: str
+    evidence: dict = Field(default_factory=dict)
+    remediation: str = ""
+    input_refs: list[str] = Field(default_factory=list)
+    overridden: bool = False
+    override_by: str = ""
+    override_reason: str = ""

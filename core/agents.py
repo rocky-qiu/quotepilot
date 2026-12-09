@@ -37,7 +37,7 @@ class DrawingReviewAgent:
     def run(self, combined_text: str) -> DrawingReview:
         raw = llm.chat_json(REVIEW_SYSTEM, combined_text)
         raw.pop("_extractor", None)
-        review = DrawingReview(**{k: v for k, v in raw.items() if k in DrawingReview.__dataclass_fields__})
+        review = DrawingReview(**{k: v for k, v in raw.items() if k in DrawingReview.model_fields})
 
         # Deterministic guardrail: identity fields must match the source text.
         # Live LLMs can hallucinate a digit in a part number (observed GB-2200

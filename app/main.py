@@ -2,26 +2,24 @@
 
     uvicorn app.main:app --reload --port 8765
 
-Same API contract as scripts/serve.py, plus a real SSE stream at /api/stream.
-The business logic lives in core/ and is identical in both servers.
+Same API contract as scripts/serve.py. The business logic lives in core/ and
+is identical in both servers; HITL uses interrupt/resume with thread_id.
 """
 from __future__ import annotations
 
-import json
-import queue
-import threading
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from core import i18n, llm, pipeline, store
-from core.schemas import StageEvent, to_dict
+from core import i18n, llm, store
+from core.graph import builder
+from core.schemas import StageEvent
+from core.storage import idem
 
 ROOT = Path(__file__).resolve().parent.parent
-UPLOADS = ROOT / "out" / "uploads"
-app = FastAPI(title="QuotePilot", version="0.1.0")
+app = FastAPI(title="QuotePilot", version="0.2.0")
 
 
 def _safe_user_path(raw: str) -> Path | None:
@@ -34,6 +32,33 @@ def _safe_user_path(raw: str) -> Path | None:
     if not p.exists() or p.suffix.lower() not in (".md", ".txt", ".pdf"):
         return None
     return p
+
+
+def _run_response(result: builder.RunResult, events: list[dict]) -> dict:
+    state = result.state
+    return {
+        "thread_id": result.thread_id,
+        "status": result.status,
+        "interrupted": bool(result.interrupts),
+        "pending": [q for iv in result.interrupts for q in iv.get("questions", [])],
+        "draft": state.get("draft"),
+        "report": state.get("report"),
+        "events": events,
+        "llm_mode": result.llm_mode,
+    }
+
+
+class RunIn(BaseModel):
+    drawing: str = ""
+    rfq: str = ""
+    mode: str = "auto"        # auto (.env) | mock | live
+    request_id: str = ""      # idempotency key
+
+
+class AnswerIn(BaseModel):
+    thread_id: str
+    answers: dict = {}
+    request_id: str = ""
 
 
 class ApproveIn(BaseModel):
@@ -60,34 +85,48 @@ def health():
     return {"ok": True, "llm_mode": llm.mode(), "server": "fastapi"}
 
 
-class RunIn(BaseModel):
-    drawing: str = ""
-    rfq: str = ""
-    mode: str = "auto"  # auto (.env) | mock | live
-
-
 @app.post("/api/upload")
 async def upload(request: Request, kind: str, name: str = "upload"):
-    """Raw-bytes upload (no multipart dependency). Saves under out/uploads/."""
+    """Raw-bytes upload (no multipart dependency), sha256-deduped."""
     if kind not in ("drawing", "rfq"):
         return {"error": "kind must be drawing|rfq"}
     body = await request.body()
-    safe = "".join(c if c.isalnum() or c in ".-_" else "_" for c in Path(name).name)[:80] or "upload"
-    UPLOADS.mkdir(parents=True, exist_ok=True)
-    dest = UPLOADS / f"{kind}-{safe}"
-    dest.write_bytes(body)
-    return {"path": str(dest.relative_to(ROOT)).replace("\\", "/"), "bytes": len(body)}
+    return idem.save_upload_deduped(kind, name, body)
 
 
 @app.post("/api/run")
 def run(body: RunIn | None = None):
-    events: list[dict] = []
     body = body or RunIn()
-    with llm.use_mode(body.mode):
-        draft = pipeline.run(_safe_user_path(body.drawing), _safe_user_path(body.rfq),
-                             on_event=lambda e: events.append(to_dict(e)))
-        used = llm.mode()
-    return {"events": events, "draft": to_dict(draft), "llm_mode": used}
+    seen = idem.request_seen(body.request_id)
+    if seen is not None:
+        seen["idempotent_replay"] = True
+        return seen
+    events: list[dict] = []
+    result = builder.start(str(_safe_user_path(body.drawing) or "") or None,
+                           str(_safe_user_path(body.rfq) or "") or None,
+                           body.mode, request_id=body.request_id,
+                           on_event=lambda e: events.append(
+                               e.model_dump() if isinstance(e, StageEvent) else e))
+    resp = _run_response(result, events)
+    idem.request_save(body.request_id, result.thread_id, result.status, resp)
+    return resp
+
+
+@app.get("/api/pending")
+def pending(thread_id: str):
+    return {"thread_id": thread_id, "pending": builder.pending(thread_id)}
+
+
+@app.post("/api/answer")
+def answer(body: AnswerIn):
+    events: list[dict] = []
+    result = builder.resume(body.thread_id, body.answers,
+                            on_event=lambda e: events.append(
+                                e.model_dump() if isinstance(e, StageEvent) else e))
+    resp = _run_response(result, events)
+    if body.request_id:
+        idem.request_save(body.request_id, body.thread_id, result.status, resp)
+    return resp
 
 
 @app.get("/api/draft")
@@ -98,30 +137,6 @@ def draft(id: str):
 
 @app.post("/api/approve")
 def approve(body: ApproveIn):
+    """Legacy v1 approval on a stored draft (HITL3 inside the graph is /api/answer)."""
     return store.approve(body.quote_id, body.comment, body.unit_price,
                          body.part_number, body.description)
-
-
-@app.post("/api/stream")
-def stream():
-    """Real SSE: stage events are pushed as the pipeline runs."""
-    q: queue.Queue[StageEvent | None] = queue.Queue()
-
-    def worker():
-        try:
-            pipeline.run(on_event=lambda e: q.put(e))
-        except Exception as exc:
-            q.put(StageEvent("error", "error", str(exc)))
-        finally:
-            q.put(None)
-
-    threading.Thread(target=worker, daemon=True).start()
-
-    def gen():
-        while True:
-            ev = q.get()
-            if ev is None:
-                break
-            yield "data: " + json.dumps(to_dict(ev), ensure_ascii=False, default=str) + "\n\n"
-
-    return StreamingResponse(gen(), media_type="text/event-stream")

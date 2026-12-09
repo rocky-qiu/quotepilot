@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 from core import knowledge
-from core.schemas import QuotationDraft
+from core.schemas import QuotationDraft, to_dict
 
 ROOT = Path(__file__).resolve().parent.parent
 DB = ROOT / "out" / "quotepilot.db"
@@ -36,10 +36,16 @@ def new_id() -> str:
 
 
 def save(draft: QuotationDraft) -> None:
+    save_dict(to_dict(draft))
+
+
+def save_dict(draft: dict) -> None:
     with _conn() as c:
         c.execute(
-            "INSERT OR REPLACE INTO quotations(quote_id,status,payload) VALUES(?,?,?)",
-            (draft.quote_id, draft.status, json.dumps(draft.__dict__, default=str, ensure_ascii=False)),
+            "INSERT OR REPLACE INTO quotations(quote_id,status,payload,engineer_comment) VALUES(?,?,?,?)",
+            (draft["quote_id"], draft.get("status", "draft"),
+             json.dumps(draft, ensure_ascii=False, default=str),
+             draft.get("engineer_comment", "")),
         )
 
 

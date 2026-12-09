@@ -86,6 +86,17 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{background:#eef3f8;t
     <h2 data-i18n="card.cost">4 · Cost breakdown · rule engine (auditable)</h2>
     <table id="costTable"></table>
   </div>
+
+  <div class="card hidden" id="findingsCard">
+    <h2 data-i18n="card.findings">Rule engine findings (HARD / POLICY)</h2>
+    <table id="findingsTable"></table>
+  </div>
+
+  <div class="card hitl hidden" id="pendingCard">
+    <h2 data-i18n="card.pending">HITL · Questions for the engineer</h2>
+    <div id="pendingList"></div>
+    <button id="submitAnswers" data-i18n="btn.submitAnswers">Submit answers &amp; continue</button>
+  </div>
 </div>
 
 <div>
@@ -247,7 +258,7 @@ async function uploadIfAny(input, kind){
 
 $('run').onclick = async () => {
   $('run').disabled = true; $('timeline').innerHTML=''; $('okbox').classList.add('hidden');
-  ['reviewCard','bomCard','benchCard','costCard','quoteCard','hitlCard'].forEach(x=>$(x).classList.add('hidden'));
+  ['reviewCard','bomCard','benchCard','costCard','quoteCard','hitlCard','pendingCard','findingsCard'].forEach(x=>$(x).classList.add('hidden'));
   commentDirty = false; priceDirty = false;
   try{
     const body = {mode: $('modeSel').value};
@@ -257,14 +268,90 @@ $('run').onclick = async () => {
     if (dp) body.drawing = dp;
     if (rp) body.rfq = rp;
     const r = await fetch('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    const j = await r.json(); lastResult = j;
-    setMode(j.llm_mode, null);
-    await replayTimeline(j.events, false);
-    render(j);
+    await drive(await r.json());
   }catch(e){
     $('timeline').innerHTML = '<li><span class="st warn">error</span><span class="msg">'+esc(e.message||e)+'</span></li>';
   }
   $('run').disabled=false;
+};
+
+/* ---------- HITL drive loop (interrupt / answer) ---------- */
+async function drive(j){
+  lastResult = j;
+  if (j.llm_mode) setMode(j.llm_mode, null);
+  if (j.events && j.events.length) await replayTimeline(j.events, false);
+  if (j.draft) render(j);
+  if (j.report && j.report.findings) renderFindings(j.report.findings);
+  renderPending(j);
+}
+
+function renderFindings(findings){
+  if (!findings.length){ $('findingsCard').classList.add('hidden'); return; }
+  table($('findingsTable'), heads('findings'), findings.map(f=>[
+    esc(f.rule_id), esc(f.layer), esc(f.verdict)+(f.overridden?' ('+esc(t('findings.overridden','overridden'))+')':''),
+    esc(f.message)]));
+  $('findingsCard').classList.remove('hidden');
+}
+
+function renderPending(j){
+  $('pendingCard').classList.add('hidden');
+  if (j.status === 'failed'){
+    $('pendingList').innerHTML = '<div class="warnbox">'+esc(t('run.failed','Run failed (fail-closed)'))+': '+esc(((j.report&&j.report.findings)||[]).filter(f=>f.verdict==='FAIL').map(f=>f.message).join(' | '))+'</div>';
+    $('pendingCard').classList.remove('hidden');
+    $('submitAnswers').classList.add('hidden');
+    return;
+  }
+  $('submitAnswers').classList.remove('hidden');
+  if (!j.interrupted){
+    if (j.status === 'completed'){
+      $('okbox').textContent = tf('ok.completed', {id: j.draft ? j.draft.quote_id : ''});
+      $('okbox').classList.remove('hidden');
+    }
+    return;
+  }
+  const qs = j.pending || [];
+  const approval = qs.find(q=>q.kind==='engineer_approval');
+  const others = qs.filter(q=>q.kind!=='engineer_approval');
+  if (approval){ $('hitlCard').classList.remove('hidden'); }
+  if (others.length){
+    $('pendingList').innerHTML = others.map(q=>{
+      if (q.kind==='field_confirm'){
+        return '<div style="margin-bottom:12px"><label><b>'+esc(q.field)+'</b> · '+esc(q.outcome)+
+          (q.note?' · '+esc(q.note):'')+'</label>'+
+          '<div style="font-size:12px;color:var(--sub);margin-bottom:4px">'+esc(t('pending.paths','path A / path B'))+': '+
+          esc(JSON.stringify(q.path_a))+' / '+esc(JSON.stringify(q.path_b))+'</div>'+
+          '<input data-qid="'+esc(q.id)+'" value="'+esc(q.suggested??'')+'"></div>';
+      }
+      if (q.kind==='commercial_review'){
+        return '<div style="margin-bottom:12px"><label><b>'+esc(q.rule_id)+'</b> ('+esc(q.policy_ref||'')+')</label>'+
+          '<div class="warnbox" style="margin:4px 0">'+esc(q.message)+'</div>'+
+          '<select data-qid="'+esc(q.id)+'" style="width:100%;padding:6px;border:1px solid var(--line);border-radius:5px;margin-bottom:4px">'+
+          '<option value="confirm">'+esc(t('pending.confirm','confirm with warning'))+'</option>'+
+          '<option value="reject">'+esc(t('pending.reject','reject quote'))+'</option></select>'+
+          '<input data-qreason="'+esc(q.id)+'" placeholder="'+esc(t('pending.reason','reason (optional)'))+'"></div>';
+      }
+      return '';
+    }).join('');
+    $('pendingCard').classList.remove('hidden');
+  }
+}
+
+$('submitAnswers').onclick = async () => {
+  const answers = {};
+  document.querySelectorAll('#pendingList [data-qid]').forEach(el=>{
+    const qid = el.dataset.qid;
+    if (el.tagName === 'SELECT') answers[qid] = {action: el.value};
+    else answers[qid] = {value: el.value};
+  });
+  document.querySelectorAll('#pendingList [data-qreason]').forEach(el=>{
+    if (answers[el.dataset.qreason]) answers[el.dataset.qreason].reason = el.value;
+  });
+  $('submitAnswers').disabled = true;
+  try{
+    const r = await fetch('/api/answer',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({thread_id:lastResult.thread_id, answers})});
+    await drive(await r.json());
+  }finally{ $('submitAnswers').disabled = false; }
 };
 
 function render(j){
@@ -291,12 +378,29 @@ function render(j){
   $('unitPrice').textContent = d.unit_price_eur.toFixed(2);
   $('quoteMeta').innerHTML = '<b>'+esc(t('quote.total'))+'</b>'+sp+d.total_eur.toLocaleString('en-US',{minimumFractionDigits:2})+' EUR<br><b>'+esc(t('quote.assumptions'))+'</b><br>'+d.assumptions.map(a=>'· '+esc(tr(a))).join('<br>');
   if (!priceDirty) $('adjPrice').value = d.unit_price_eur.toFixed(2);
-  ['reviewCard','bomCard','benchCard','costCard','quoteCard','hitlCard'].forEach(x=>$(x).classList.remove('hidden'));
+  ['reviewCard','bomCard','benchCard','costCard','quoteCard'].forEach(x=>$(x).classList.remove('hidden'));
 }
 
 $('adjPrice').addEventListener('input', ()=>priceDirty=true);
 $('comment').addEventListener('input', ()=>commentDirty=true);
 $('approve').onclick = async () => {
+  // v2: approval is a graph interrupt -> resume via /api/answer.
+  if (lastResult && lastResult.interrupted && (lastResult.pending||[]).some(q=>q.kind==='engineer_approval')){
+    $('approve').disabled = true;
+    try{
+      const answers = {'approval:engineer': {approve: true,
+        unit_price: parseFloat($('adjPrice').value), comment: $('comment').value}};
+      const r = await fetch('/api/answer',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({thread_id:lastResult.thread_id, answers})});
+      const j = await r.json();
+      await drive(j);
+      $('hitlCard').classList.add('hidden');
+      $('okbox').textContent = tf('ok.approved', {p:parseFloat($('adjPrice').value).toFixed(2)});
+      $('okbox').classList.remove('hidden');
+    }finally{ $('approve').disabled = false; }
+    return;
+  }
+  // legacy v1 path: approve an already stored draft
   const body={quote_id:lastResult.draft.quote_id, unit_price:parseFloat($('adjPrice').value),
     comment:$('comment').value, part_number:lastResult.draft.part_number, description:lastResult.draft.part_name};
   const r=await fetch('/api/approve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
